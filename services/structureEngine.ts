@@ -19,6 +19,7 @@ import {
   relationLayer,
   wouldCreateHierarchyCycle
 } from './ontology';
+import { alignEvidenceSnippets } from './grounding';
 
 const GENERIC_RELATIONS = new Set(['related', 'connected', 'associated', 'link']);
 
@@ -56,16 +57,12 @@ const defaultUncertainty = (
   };
 };
 
-const evidenceFromText = (items: string[] | undefined, actionId: string): EvidenceRef[] =>
-  (items || [])
-    .filter(Boolean)
-    .slice(0, 4)
-    .map((text, index) => ({
-      id: `${actionId}_ev_${index + 1}`,
-      text,
-      supportScore: Math.min(1, Math.max(0.2, text.length / 140)),
-      retrievedAt: Date.now()
-    }));
+const evidenceFromText = (
+  items: string[] | undefined,
+  actionId: string,
+  claimText: string,
+  relation?: string
+): EvidenceRef[] => alignEvidenceSnippets(items, actionId, claimText, relation);
 
 const layerForKind = (kind: GraphNode['kind']): GraphNode['layer'] => {
   if (kind === 'evidence' || kind === 'uncertainty') return 'epistemic';
@@ -90,6 +87,88 @@ const normalizeAction = (action: GraphAction, index: number): GraphAction => ({
   relation: action.relation?.trim() || (action.object ? 'related' : undefined),
   confidence: typeof action.confidence === 'number' ? clamp01(action.confidence) : 0.55
 });
+
+const actionClaimText = (action: GraphAction, targetLabel?: string) =>
+  [
+    action.subject?.label,
+    action.subject?.desc,
+    action.relation,
+    targetLabel || action.object,
+    action.rationale
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+const stableHash = (value: string) => {
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash << 5) - hash + value.charCodeAt(index);
+    hash |= 0;
+  }
+  return Math.abs(hash);
+};
+
+const readPosition = (node?: GraphNode) => {
+  if (!node) return null;
+  const x = typeof node.x === 'number' ? node.x : node.spatial?.x;
+  const y = typeof node.y === 'number' ? node.y : node.spatial?.y;
+  const z = typeof node.z === 'number' ? node.z : node.spatial?.z;
+  if ([x, y, z].every((value) => typeof value === 'number' && Number.isFinite(value))) {
+    return { x: x as number, y: y as number, z: z as number };
+  }
+  return null;
+};
+
+const assignStablePosition = (
+  node: GraphNode,
+  anchor: GraphNode | undefined,
+  index: number
+): GraphNode => {
+  const existing = readPosition(node);
+  if (existing) {
+    return {
+      ...node,
+      x: existing.x,
+      y: existing.y,
+      z: existing.z,
+      spatial: {
+        ...node.spatial,
+        x: existing.x,
+        y: existing.y,
+        z: existing.z
+      }
+    };
+  }
+
+  const anchorPosition = readPosition(anchor) || { x: 0, y: 0, z: 0 };
+  const hash = stableHash(`${node.id}:${index}`);
+  const angle = ((hash % 360) * Math.PI) / 180;
+  const ring = Math.floor(index / 8);
+  const layerLift = node.layer === 'epistemic' ? -80 : node.layer === 'interaction' ? 90 : 0;
+  const radius = node.kind === 'evidence' ? 120 : node.kind === 'question' ? 170 : 230 + ring * 42;
+  const zOffset = ((hash % 7) - 3) * 32 + layerLift;
+  const position = {
+    x: anchorPosition.x + Math.cos(angle) * radius,
+    y: anchorPosition.y + Math.sin(angle) * radius,
+    z: anchorPosition.z + zOffset
+  };
+
+  return {
+    ...node,
+    x: position.x,
+    y: position.y,
+    z: position.z,
+    spatial: {
+      ...node.spatial,
+      x: position.x,
+      y: position.y,
+      z: position.z,
+      scale: node.spatial?.scale ?? 1,
+      visible: node.spatial?.visible ?? true,
+      clusterId: node.spatial?.clusterId
+    }
+  };
+};
 
 export const emptyMetrics: StructureMetrics = {
   schemaValidity: 1,
@@ -120,10 +199,15 @@ export const verifyGraphDelta = (
   const existingNodeIds = new Set(existingNodeMap.keys());
   const pendingNodeIds = new Set(existingNodeIds);
   const pendingNodeKinds = new Map<string, GraphNode['kind']>();
-  graph.nodes.forEach((node) => pendingNodeKinds.set(normalizeId(node.id), node.kind || 'concept'));
+  const pendingNodeLabels = new Map<string, string>();
+  graph.nodes.forEach((node) => {
+    pendingNodeKinds.set(normalizeId(node.id), node.kind || 'concept');
+    pendingNodeLabels.set(normalizeId(node.id), node.label);
+  });
   normalizedActions.forEach((action) => {
     pendingNodeIds.add(action.subject.id);
     pendingNodeKinds.set(action.subject.id, action.subject.kind || 'concept');
+    pendingNodeLabels.set(action.subject.id, action.subject.label);
   });
 
   const existingRelations = new Map<string, Set<string>>();
@@ -159,7 +243,11 @@ export const verifyGraphDelta = (
     const relation = action.relation || '';
     const objectId = action.object;
     const actionIssues: ValidationIssue[] = [];
-    const evidenceScore = evidenceSupportScore(evidenceFromText(action.evidence, opId || 'op'));
+    const targetLabel = objectId ? pendingNodeLabels.get(objectId) : undefined;
+    const claimText = actionClaimText(action, targetLabel);
+    const evidenceScore = evidenceSupportScore(
+      evidenceFromText(action.evidence, opId || 'op', claimText, relation)
+    );
 
     if (!hasSubject) {
       actionIssues.push({
@@ -406,7 +494,7 @@ export const applyGraphDelta = (
 ): GraphData => {
   const versionId = makeVersionId();
   const timestamp = Date.now();
-  const nodes = graph.nodes.map((node) => ({ ...node }));
+  const nodes = graph.nodes.map((node) => assignStablePosition({ ...node }, undefined, 0));
   const links = graph.links.map((link) => ({ ...link }));
   const operationLog = [...(graph.operationLog || [])];
   const nodeIndex = new Map(nodes.map((node, index) => [normalizeId(node.id), index]));
@@ -414,6 +502,12 @@ export const applyGraphDelta = (
     links.map((link) => relationKey(endpointId(link.source), endpointId(link.target), link.relation))
   );
   const queryNodeId = `q_${normalizeId(query).slice(0, 42)}_${timestamp.toString(36)}`;
+
+  const getNodeById = (id?: string) => {
+    if (!id) return undefined;
+    const index = nodeIndex.get(normalizeId(id));
+    return index === undefined ? undefined : nodes[index];
+  };
 
   const appendLink = (
     source: string,
@@ -427,6 +521,11 @@ export const applyGraphDelta = (
     if (linkKeys.has(key)) return;
 
     const uncertainty = defaultUncertainty(action?.confidence ?? 0.75, action?.rationale);
+    const targetNode = getNodeById(target);
+    const sourceNode = getNodeById(source);
+    const claimText = action
+      ? actionClaimText(action, targetNode?.label)
+      : `${sourceNode?.label || source} ${relation} ${targetNode?.label || target}`;
     const link: GraphLink = {
       id: `${source}__${target}__${normalizeId(relation)}`,
       source,
@@ -435,7 +534,7 @@ export const applyGraphDelta = (
       relationType: action?.relationType || relation,
       layer,
       weight: action?.confidence ?? 0.75,
-      evidence: evidenceFromText(action?.evidence, actionId),
+      evidence: evidenceFromText(action?.evidence, actionId, claimText, relation),
       uncertainty,
       provenance: {
         source: action ? 'llm' : 'system',
@@ -454,7 +553,8 @@ export const applyGraphDelta = (
   };
 
   if (query.trim()) {
-    const queryNode: GraphNode = {
+    const queryAnchor = getNodeById(graph.meta?.activeNodeId) || getNodeById('immersilearn');
+    let queryNode: GraphNode = {
       id: queryNodeId,
       label: query.length > 44 ? `${query.slice(0, 44)}...` : query,
       category: 'Question',
@@ -479,6 +579,7 @@ export const applyGraphDelta = (
       createdAt: timestamp,
       updatedAt: timestamp
     };
+    queryNode = assignStablePosition(queryNode, queryAnchor, nodes.length + 1);
     nodes.push(queryNode);
     nodeIndex.set(queryNodeId, nodes.length - 1);
   }
@@ -487,7 +588,9 @@ export const applyGraphDelta = (
     const actionId = action.id || `op_${timestamp}`;
     const existingIndex = nodeIndex.get(action.subject.id);
     const uncertainty = defaultUncertainty(action.confidence, action.rationale);
-    const baseNode: GraphNode = {
+    const targetNode = getNodeById(action.object);
+    const claimText = actionClaimText(action, targetNode?.label);
+    let baseNode: GraphNode = {
       id: action.subject.id,
       label: action.subject.label,
       category: action.subject.category || 'Concept',
@@ -496,7 +599,7 @@ export const applyGraphDelta = (
       desc: action.subject.desc,
       val: action.subject.kind === 'cluster' ? 36 : 30,
       visitStatus: 'unseen',
-      evidence: evidenceFromText(action.evidence, actionId),
+      evidence: evidenceFromText(action.evidence, actionId, claimText, action.relation),
       uncertainty,
       provenance: {
         source: 'llm',
@@ -512,6 +615,8 @@ export const applyGraphDelta = (
     };
 
     if (existingIndex === undefined) {
+      const anchor = getNodeById(action.object) || getNodeById(queryNodeId) || getNodeById(graph.meta?.activeNodeId) || getNodeById('immersilearn');
+      baseNode = assignStablePosition(baseNode, anchor, nodes.length + 1);
       nodes.push(baseNode);
       nodeIndex.set(baseNode.id, nodes.length - 1);
       return baseNode;
@@ -526,7 +631,10 @@ export const applyGraphDelta = (
       layer: layerForKind(action.subject.kind || existingNode.kind || 'concept'),
       desc: action.subject.desc || existingNode.desc,
       visitStatus: existingNode.visitStatus || 'unseen',
-      evidence: [...(existingNode.evidence || []), ...evidenceFromText(action.evidence, actionId)],
+      evidence: [
+        ...(existingNode.evidence || []),
+        ...evidenceFromText(action.evidence, actionId, claimText, action.relation)
+      ],
       uncertainty,
       provenance: {
         source: 'llm',
@@ -547,15 +655,17 @@ export const applyGraphDelta = (
     const actionId = action.id || `op_${timestamp}`;
     const type = action.action;
     const node = upsertNode(action);
+    const targetNode = getNodeById(action.object);
+    const claimText = actionClaimText(action, targetNode?.label);
 
     if (query.trim()) {
       appendLink(queryNodeId, node.id, 'asked_about', null, 'interaction');
     }
 
-    evidenceFromText(action.evidence, actionId).forEach((item, index) => {
+    evidenceFromText(action.evidence, actionId, claimText, action.relation).forEach((item, index) => {
       const evidenceNodeId = `${node.id}_ev_${actionId}_${index + 1}`;
       if (!nodeIndex.has(evidenceNodeId)) {
-        const evidenceNode: GraphNode = {
+        let evidenceNode: GraphNode = {
           id: evidenceNodeId,
           label: `Evidence ${index + 1}`,
           category: 'Evidence',
@@ -583,6 +693,7 @@ export const applyGraphDelta = (
           createdAt: timestamp,
           updatedAt: timestamp
         };
+        evidenceNode = assignStablePosition(evidenceNode, getNodeById(node.id), nodes.length + index + 1);
         nodes.push(evidenceNode);
         nodeIndex.set(evidenceNodeId, nodes.length - 1);
       }

@@ -15,6 +15,7 @@ import { applyUserRevision, recommendExplorationAnchors } from './services/revis
 import type { UserRevision } from './services/revisionEngine';
 import {
   GraphData,
+  GraphLink,
   GraphNode,
   KnowledgeStateVersion,
   Message,
@@ -48,7 +49,17 @@ const INITIAL_GRAPH: GraphData = {
       },
       createdAt: initialTimestamp,
       updatedAt: initialTimestamp,
-      versionId: 'initial'
+      versionId: 'initial',
+      x: 0,
+      y: 0,
+      z: 0,
+      spatial: {
+        x: 0,
+        y: 0,
+        z: 0,
+        scale: 1,
+        visible: true
+      }
     }
   ],
   links: [],
@@ -91,6 +102,7 @@ const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [hoveredNode, setHoveredNode] = useState<GraphNode | null>(null);
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(INITIAL_GRAPH.nodes[0]);
+  const [selectedLink, setSelectedLink] = useState<GraphLink | null>(null);
   const [showTutorial, setShowTutorial] = useState(false);
   const [metrics, setMetrics] = useState<StructureMetrics>(INITIAL_METRICS);
   const [validationIssues, setValidationIssues] = useState<ValidationIssue[]>([]);
@@ -101,6 +113,18 @@ const App: React.FC = () => {
     if (selectedNode) return selectedNode;
     return graphData.nodes.find((node) => node.id === graphData.meta?.activeNodeId) || null;
   }, [graphData.nodes, graphData.meta?.activeNodeId, hoveredNode, selectedNode]);
+
+  const linkId = useCallback((link: GraphLink) => {
+    const source = typeof link.source === 'string' ? link.source : link.source.id;
+    const target = typeof link.target === 'string' ? link.target : link.target.id;
+    return link.id || `${source}__${target}__${link.relation}`;
+  }, []);
+
+  const activeLink = useMemo(() => {
+    if (!selectedLink) return null;
+    const selectedId = linkId(selectedLink);
+    return graphData.links.find((link) => linkId(link) === selectedId) || selectedLink;
+  }, [graphData.links, linkId, selectedLink]);
 
   const explorationAnchors = useMemo(() => recommendExplorationAnchors(graphData, 5), [graphData]);
 
@@ -146,6 +170,7 @@ const App: React.FC = () => {
   const handleNodeSelect = useCallback(
     (node: GraphNode) => {
       setSelectedNode(node);
+      setSelectedLink(null);
       markNodeVisited(node);
     },
     [markNodeVisited]
@@ -153,6 +178,11 @@ const App: React.FC = () => {
 
   const handleNodeHover = useCallback((node: GraphNode | null) => {
     setHoveredNode(node);
+  }, []);
+
+  const handleLinkSelect = useCallback((link: GraphLink) => {
+    setSelectedLink(link);
+    setHoveredNode(null);
   }, []);
 
   const processUserMessage = useCallback(
@@ -205,6 +235,7 @@ const App: React.FC = () => {
         setValidationIssues(verifiedDelta.issues);
         setSuggestedQuestions(response.suggested_questions || []);
         setSelectedNode(nextGraph.nodes.find((node) => node.id === nextGraph.meta?.activeNodeId) || null);
+        setSelectedLink(null);
         setVersions((prev) => [version, ...prev].slice(0, 20));
       } catch (error) {
         console.error('Interaction Error:', error);
@@ -230,6 +261,7 @@ const App: React.FC = () => {
     setValidationIssues(version.issues);
     setSuggestedQuestions(version.unresolvedQuestions || []);
     setSelectedNode(version.graph.nodes.find((node) => node.id === version.activeNodeId) || version.graph.nodes[0] || null);
+    setSelectedLink(null);
     setMessages((prev) => [
       ...prev,
       {
@@ -242,7 +274,7 @@ const App: React.FC = () => {
   }, []);
 
   const handleNodeRevision = useCallback(
-    (type: UserRevision['type'], note?: string) => {
+    (type: 'confirm_node' | 'reject_node' | 'annotate_node', note?: string) => {
       if (!activeNode) return;
 
       const revision: UserRevision = {
@@ -280,9 +312,54 @@ const App: React.FC = () => {
     [activeNode, graphData, metrics]
   );
 
+  const handleRelationRevision = useCallback(
+    (relation: string, note?: string) => {
+      if (!activeLink) return;
+
+      const revision: UserRevision = {
+        type: 'revise_relation',
+        targetId: linkId(activeLink),
+        value: relation,
+        note
+      };
+      const nextGraph = applyUserRevision(graphData, revision);
+      const nextMetrics = computeGraphMetrics(nextGraph, metrics);
+      const revisedLink = nextGraph.links.find((link) => linkId(link) === revision.targetId) || activeLink;
+      const version = createKnowledgeVersion(
+        `revise_relation: ${activeLink.relation} -> ${relation}`,
+        nextGraph,
+        nextMetrics,
+        [],
+        `User revised relation ${activeLink.relation} to ${relation}; affected subgraph was marked for re-inspection.`
+      );
+
+      setGraphData(nextGraph);
+      setMetrics(nextMetrics);
+      setValidationIssues([]);
+      setSuggestedQuestions(nextGraph.meta?.unresolvedQuestions || []);
+      setSelectedLink(revisedLink);
+      setVersions((prev) => [version, ...prev].slice(0, 20));
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `relation_revision_${Date.now()}`,
+          role: 'model',
+          content: `Revised relation "${activeLink.relation}" to "${relation}" and propagated the change through dependent structures.`,
+          timestamp: Date.now()
+        }
+      ]);
+    },
+    [activeLink, graphData, linkId, metrics]
+  );
+
   return (
     <div className="relative w-screen h-screen bg-black font-sans text-white overflow-hidden">
-      <Scene graphData={graphData} onNodeSelect={handleNodeSelect} onNodeHover={handleNodeHover} />
+      <Scene
+        graphData={graphData}
+        onNodeSelect={handleNodeSelect}
+        onLinkSelect={handleLinkSelect}
+        onNodeHover={handleNodeHover}
+      />
 
       <div className="absolute top-4 left-4 z-30 flex max-h-[calc(100vh-2rem)] w-72 flex-col items-start overflow-y-auto pr-2 pointer-events-none">
         <div className="mb-4 flex items-center gap-3 pointer-events-auto">
@@ -306,12 +383,15 @@ const App: React.FC = () => {
           metrics={metrics}
           issues={validationIssues}
           versions={versions}
+          graphData={graphData}
           activeNode={activeNode}
+          activeLink={activeLink}
           suggestedQuestions={suggestedQuestions}
           explorationAnchors={explorationAnchors}
           onRestoreVersion={handleRestoreVersion}
           onAskSuggestedQuestion={processUserMessage}
           onReviseNode={handleNodeRevision}
+          onReviseRelation={handleRelationRevision}
         />
       </div>
 

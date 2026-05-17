@@ -87,6 +87,31 @@ evidence-bearing node count
 version count
 ```
 
+### 7. Current Upgrade Layer
+
+`services/grounding.ts` adds deterministic evidence-alignment scoring. It combines
+claim-evidence token overlap, relation-specific cue matching, and evidence-length
+signals. This supports the conservative claim that ImmersiLearn scores
+model-proposed evidence reproducibly, while full retrieval-grounded source spans
+remain future work.
+
+The interaction protocol now includes relation-level revision. Selecting an edge opens
+the Relation Inspector, where users can revise semantics such as:
+
+```text
+causes -> correlates_with
+supports -> contradicts
+part_of -> depends_on
+```
+
+Relation edits enter the same revision-aware propagation pipeline as node edits,
+marking dependent structures stale and reducing confidence for affected subgraphs.
+
+The 3D layout is more stable for multi-turn exploration. New nodes receive
+deterministic positions near their structural anchor, existing coordinates are
+preserved across graph-state transitions, and topology-aware reheating replaces
+full-scene scattering.
+
 ## Recommended Paper Framing
 
 Avoid framing the paper as:

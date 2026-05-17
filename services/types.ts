@@ -32,6 +32,13 @@ export interface EvidenceRef {
   retrievedAt?: number;
   spanStart?: number;
   spanEnd?: number;
+  alignment?: {
+    tokenOverlap: number;
+    relationCue: number;
+    lengthSignal: number;
+    matchedTokens: string[];
+    matchedCues: string[];
+  };
 }
 
 export interface ProvenanceRecord {
@@ -77,6 +84,9 @@ export interface GraphNode {
   x?: number;
   y?: number;
   z?: number;
+  fx?: number;
+  fy?: number;
+  fz?: number;
   spatial?: {
     x?: number;
     y?: number;

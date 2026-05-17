@@ -1,5 +1,5 @@
 import { GraphData, GraphLink, GraphNode, OperationLogEntry } from './types';
-import { normalizeRelation } from './ontology';
+import { normalizeRelation, relationLayer } from './ontology';
 
 const endpointId = (endpoint: string | GraphNode): string =>
   typeof endpoint === 'string' ? endpoint : endpoint.id;
@@ -42,10 +42,18 @@ export const computeAffectedSubgraph = (
 ): AffectedSubgraph => {
   const adjacency = new Map<string, Array<{ id: string; weight: number }>>();
   const linkIds: string[] = [];
+  const seedNodes = new Set<string>();
+  const targetLinkIds = new Set<string>();
 
   graph.links.forEach((link) => {
     const source = endpointId(link.source);
     const target = endpointId(link.target);
+    const linkId = link.id || `${source}__${target}__${link.relation}`;
+    if (linkId === targetId) {
+      seedNodes.add(source);
+      seedNodes.add(target);
+      targetLinkIds.add(linkId);
+    }
     if (!adjacency.has(source)) adjacency.set(source, []);
     if (!adjacency.has(target)) adjacency.set(target, []);
     const weight = relationDependencyWeight(link.relationType || link.relation);
@@ -53,9 +61,10 @@ export const computeAffectedSubgraph = (
     adjacency.get(target)?.push({ id: source, weight: weight * 0.75 });
   });
 
-  const visited = new Set<string>([targetId]);
-  const distances: Record<string, number> = { [targetId]: 0 };
-  const queue: Array<{ id: string; distance: number }> = [{ id: targetId, distance: 0 }];
+  const initialNodes = seedNodes.size > 0 ? [...seedNodes] : [targetId];
+  const visited = new Set<string>(initialNodes);
+  const distances: Record<string, number> = Object.fromEntries(initialNodes.map((id) => [id, 0]));
+  const queue: Array<{ id: string; distance: number }> = initialNodes.map((id) => ({ id, distance: 0 }));
 
   while (queue.length > 0) {
     const current = queue.shift();
@@ -72,7 +81,8 @@ export const computeAffectedSubgraph = (
   graph.links.forEach((link) => {
     const source = endpointId(link.source);
     const target = endpointId(link.target);
-    if (visited.has(source) && visited.has(target)) {
+    const linkId = link.id || `${source}__${target}__${link.relation}`;
+    if (targetLinkIds.has(linkId) || (visited.has(source) && visited.has(target))) {
       linkIds.push(link.id || `${source}__${target}__${link.relation}`);
     }
   });
@@ -236,11 +246,12 @@ export const applyUserRevision = (
     }
 
     if (revision.type === 'revise_relation' && revision.value) {
+      const revisedRelation = normalizeRelation(revision.value) || revision.value;
       return {
         ...link,
-        relation: revision.value,
-        relationType: revision.value,
-        layer: link.layer || 'semantic',
+        relation: revisedRelation,
+        relationType: revisedRelation,
+        layer: relationLayer(revisedRelation),
         stale: false,
         revisionImpact: undefined,
         uncertainty: {

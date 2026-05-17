@@ -1,15 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { detectHands, initializeHandLandmarker } from '../services/visionService';
 import Graph3D from './Graph3D';
-import { GraphData, GraphNode, HandGesture } from '../services/types';
+import { GraphData, GraphLink, GraphNode, HandGesture } from '../services/types';
 
 interface SceneProps {
   graphData: GraphData;
   onNodeSelect: (node: GraphNode) => void;
+  onLinkSelect?: (link: GraphLink) => void;
   onNodeHover?: (node: GraphNode | null) => void;
 }
 
-const Scene: React.FC<SceneProps> = ({ graphData, onNodeSelect, onNodeHover }) => {
+const Scene: React.FC<SceneProps> = ({ graphData, onNodeSelect, onLinkSelect, onNodeHover }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const requestRef = useRef<number | null>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
@@ -57,14 +58,14 @@ const Scene: React.FC<SceneProps> = ({ graphData, onNodeSelect, onNodeHover }) =
           cursorRef.current.style.borderColor = '#4ade80';
           cursorRef.current.style.width = '64px';
           cursorRef.current.style.height = '64px';
-          cursorRef.current.innerHTML = '<div class="absolute -top-8 left-1/2 -translate-x-1/2 text-green-400 font-bold text-xs whitespace-nowrap">✋ ZOOMING</div>';
+          cursorRef.current.innerHTML = '<div class="absolute -top-8 left-1/2 -translate-x-1/2 text-green-400 font-bold text-xs whitespace-nowrap">ZOOMING</div>';
         } else if (detectedGesture.isPinching) {
           cursorRef.current.style.backgroundColor = 'rgba(250, 204, 21, 0.9)'; 
           cursorRef.current.style.boxShadow = '0 0 15px #facc15';
           cursorRef.current.style.borderColor = '#fef08a';
           cursorRef.current.style.width = '32px';
           cursorRef.current.style.height = '32px';
-          cursorRef.current.innerHTML = '<div class="absolute -top-8 left-1/2 -translate-x-1/2 text-yellow-300 font-bold text-xs whitespace-nowrap">✊ ROTATING</div>';
+          cursorRef.current.innerHTML = '<div class="absolute -top-8 left-1/2 -translate-x-1/2 text-yellow-300 font-bold text-xs whitespace-nowrap">ROTATING</div>';
         } else {
           cursorRef.current.style.backgroundColor = 'transparent';
           cursorRef.current.style.boxShadow = '0 0 10px #22d3ee';
@@ -96,6 +97,7 @@ const Scene: React.FC<SceneProps> = ({ graphData, onNodeSelect, onNodeHover }) =
           height={dimensions.height}
           data={graphData}
           onNodeClick={onNodeSelect}
+          onLinkClick={onLinkSelect}
           onNodeHover={(node) => {
             if (onNodeHover) onNodeHover(node);
           }}
